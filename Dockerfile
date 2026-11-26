@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # dt-factory: WordPress + WP-CLI + PHPUnit + Playwright + opencode in one image.
 #
 # Ubuntu (glibc, GNU coreutils) is required for GitHub Actions `container:` jobs
