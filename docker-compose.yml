@@ -1,0 +1,70 @@
+# Local / self-hosted execution of the same image GitHub Actions uses.
+#
+#   cp .env.example .env    # fill in GITHUB_TOKEN, GITHUB_REPOSITORY, a model key
+#   docker compose run --rm factory                       # resolve $ISSUE_NUMBER
+#   ISSUE_NUMBER=12 docker compose run --rm factory       # or override per run
+#   docker compose run --rm factory bash                  # poke around
+#
+# The target repo is cloned into the `workspace` volume (/workspace/<repo>) on
+# first run and reset to the base branch on every later run.
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASS:-root}
+      MYSQL_DATABASE: ${DB_NAME:-wordpress_test}
+    tmpfs:
+      - /var/lib/mysql   # throwaway: every run recreates the database anyway
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${DB_PASS:-root}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  factory:
+    image: ${FACTORY_IMAGE:-ghcr.io/cairocoder01/dt-factory:latest}
+    build: .
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      GITHUB_TOKEN: ${GITHUB_TOKEN:?set GITHUB_TOKEN in .env}
+      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:?set GITHUB_REPOSITORY in .env}
+      ISSUE_NUMBER: ${ISSUE_NUMBER:-}
+      BASE_BRANCH: ${BASE_BRANCH:-}
+      PROJECT_TYPE: ${PROJECT_TYPE:-auto}
+      AGENT_MODEL: ${AGENT_MODEL:-google/gemini-2.5-pro}
+      AGENT_FALLBACK_MODELS: ${AGENT_FALLBACK_MODELS:-}
+      MAX_STEPS: ${MAX_STEPS:-40}
+      AGENT_TIMEOUT: ${AGENT_TIMEOUT:-3000}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OLLAMA_HOST: ${OLLAMA_HOST:-}
+      DB_HOST: mysql
+      DB_NAME: ${DB_NAME:-wordpress_test}
+      DB_USER: root
+      DB_PASS: ${DB_PASS:-root}
+      DRY_RUN: ${DRY_RUN:-false}
+      FACTORY_RESET_WORKSPACE: "true"
+      FACTORY_STATE_DIR: /var/log/factory
+      TZ: ${TZ:-UTC}
+    volumes:
+      - workspace:/workspace
+      - ./logs:/var/log/factory
+    # Lets the container reach Ollama on the host (automatic on Docker Desktop).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    shm_size: 1gb   # Chromium needs more than Docker's 64 MB default
+
+  # Optional local model server: docker compose --profile ollama up -d ollama
+  # then set OLLAMA_HOST=http://ollama:11434 and AGENT_MODEL=ollama/<model>.
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    volumes:
+      - ollama:/root/.ollama
+
+volumes:
+  workspace:
+  ollama:

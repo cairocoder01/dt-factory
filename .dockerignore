@@ -1,0 +1,9 @@
+.git
+.github
+.env
+*.md
+!factory/**/*.md
+examples
+tests
+workspace
+logs

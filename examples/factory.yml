@@ -1,0 +1,28 @@
+# Copy to .github/workflows/factory.yml in a Disciple.Tools plugin or theme repo.
+# Then add a GEMINI_API_KEY (or ANTHROPIC_API_KEY / OPENAI_API_KEY) repository
+# secret and apply the `agent-ready` label to an issue.
+name: Software Factory
+
+on:
+  issues:
+    types: [labeled]
+
+jobs:
+  factory:
+    if: github.event.label.name == 'agent-ready'
+    uses: cairocoder01/dt-factory/.github/workflows/reusable-factory.yml@main
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    with:
+      issue-number: ${{ github.event.issue.number }}
+      project-type: plugin          # plugin | theme | auto
+      # agent-model: anthropic/claude-sonnet-5-5
+      # max-steps: 40
+      # base-branch: develop
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      # ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      # FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}   # lets the PR trigger your CI
+    # Same owner as cairocoder01/dt-factory? `secrets: inherit` also works.

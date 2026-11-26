@@ -1,0 +1,148 @@
+# Reusable workflow: resolve one issue in the CALLING repository with dt-factory.
+#
+# Caller example (see examples/factory.yml):
+#
+#   on:
+#     issues:
+#       types: [labeled]
+#   jobs:
+#     factory:
+#       if: github.event.label.name == 'agent-ready'
+#       uses: cairocoder01/dt-factory/.github/workflows/reusable-factory.yml@main
+#       permissions:
+#         contents: write
+#         issues: write
+#         pull-requests: write
+#       with:
+#         issue-number: ${{ github.event.issue.number }}
+#       secrets:
+#         GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+name: dt-factory
+
+on:
+  workflow_call:
+    inputs:
+      issue-number:
+        description: Issue to resolve
+        required: true
+        type: number
+      project-type:
+        description: plugin, theme, or auto
+        type: string
+        default: auto
+      agent-model:
+        description: opencode provider/model
+        type: string
+        default: google/gemini-2.5-pro
+      fallback-models:
+        description: Comma-separated models tried on rate-limit/timeout errors
+        type: string
+        default: ""
+      max-steps:
+        description: Maximum agent steps (bounds token spend)
+        type: number
+        default: 40
+      base-branch:
+        description: Branch to work from and target with the PR (default branch when empty)
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Job timeout
+        type: number
+        default: 60
+      image:
+        description: Factory container image
+        type: string
+        default: ghcr.io/cairocoder01/dt-factory:latest
+      dry-run:
+        description: Run everything but skip push, PR, comments, and labels
+        type: boolean
+        default: false
+    secrets:
+      GEMINI_API_KEY:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      OPENAI_API_KEY:
+        required: false
+      FACTORY_TOKEN:
+        description: >-
+          Optional PAT (contents, issues, pull-requests: write). PRs pushed with the
+          default GITHUB_TOKEN do not trigger the repository's own CI workflows.
+        required: false
+    outputs:
+      pr-url:
+        description: URL of the Draft PR (empty when none was opened)
+        value: ${{ jobs.factory.outputs.pr-url }}
+
+jobs:
+  factory:
+    name: Resolve issue #${{ inputs.issue-number }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: dt-factory-${{ github.repository }}-${{ inputs.issue-number }}
+      cancel-in-progress: false
+    container:
+      image: ${{ inputs.image }}
+      options: --shm-size=1g
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: wordpress_test
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=24
+    outputs:
+      pr-url: ${{ steps.factory.outputs.pr-url }}
+    env:
+      FACTORY_STATE_DIR: /tmp/factory
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.base-branch }}
+          # Keep the token out of .git/config so the agent cannot read it;
+          # deliver.sh authenticates its own push.
+          persist-credentials: false
+
+      - name: Run dt-factory
+        id: factory
+        run: /opt/factory/run.sh
+        env:
+          GITHUB_TOKEN: ${{ secrets.FACTORY_TOKEN || github.token }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          PROJECT_TYPE: ${{ inputs.project-type }}
+          AGENT_MODEL: ${{ inputs.agent-model }}
+          AGENT_FALLBACK_MODELS: ${{ inputs.fallback-models }}
+          MAX_STEPS: ${{ inputs.max-steps }}
+          # run.sh derives AGENT_TIMEOUT from this, leaving headroom for verify + delivery.
+          JOB_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+          BASE_BRANCH: ${{ inputs.base-branch }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # Container jobs reach services by name.
+          DB_HOST: mysql
+          DB_NAME: wordpress_test
+          DB_USER: root
+          DB_PASS: root
+
+      - name: Upload factory logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dt-factory-issue-${{ inputs.issue-number }}
+          path: |
+            /tmp/factory/*.log
+            /tmp/factory/verify/
+            /tmp/factory/pr-body.md
+          if-no-files-found: ignore
+          retention-days: 14

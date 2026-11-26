@@ -1,0 +1,97 @@
+# Lint, build, smoke-test, and publish ghcr.io/cairocoder01/dt-factory.
+#
+# - Pull requests: lint + build + smoke test (no push)
+# - main / v* tags: also push :latest / :sha-<short> / :<version>
+# - Weekly: rebuild :latest to pick up new WordPress, DT theme, and opencode releases
+name: Build image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/dt-factory
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 shellcheck -x --severity=warning
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color
+
+  build:
+    name: Build, smoke test, publish
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,prefix=sha-,enable=${{ github.event_name != 'pull_request' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=pr
+
+      - name: Build (load for smoke test)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: dt-factory:ci
+          # Authenticated GitHub API calls for the theme release lookup; a BuildKit
+          # secret never lands in an image layer.
+          secrets: |
+            github_token=${{ github.token }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # The weekly rebuild must not reuse stale WordPress/theme/opencode layers.
+          no-cache: ${{ github.event_name == 'schedule' }}
+
+      - name: Smoke test (prepare-env + verify against fixture plugin)
+        run: ./tests/smoke-test.sh dt-factory:ci
+
+      - name: Log in to ghcr.io
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          secrets: |
+            github_token=${{ github.token }}
+          # Reuses the layers just built and smoke-tested above.
+          cache-from: type=gha
